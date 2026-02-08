@@ -33,10 +33,13 @@ interface Mechanic {
   phone: string;
   isOpen: boolean;
   openHours: string;
+  placeId?: string;
+  businessStatus?: string;
 }
 
 function MechanicCard({ item, index }: { item: Mechanic; index: number }) {
   function handleCall() {
+    if (!item.phone) return;
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
@@ -47,10 +50,14 @@ function MechanicCard({ item, index }: { item: Mechanic; index: number }) {
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
+    const encodedName = encodeURIComponent(item.name);
+    const placeQuery = item.placeId
+      ? `https://www.google.com/maps/search/?api=1&query=${encodedName}&query_place_id=${item.placeId}`
+      : `https://www.google.com/maps/dir/?api=1&destination=${item.latitude},${item.longitude}`;
     const url = Platform.select({
-      ios: `maps:0,0?q=${item.latitude},${item.longitude}`,
-      android: `geo:${item.latitude},${item.longitude}?q=${item.latitude},${item.longitude}(${item.name})`,
-      default: `https://www.google.com/maps?q=${item.latitude},${item.longitude}`,
+      ios: placeQuery,
+      android: placeQuery,
+      default: placeQuery,
     });
     if (url) Linking.openURL(url);
   }
@@ -95,13 +102,23 @@ function MechanicCard({ item, index }: { item: Mechanic; index: number }) {
         </View>
 
         <View style={cardStyles.actions}>
-          <Pressable
-            style={({ pressed }) => [cardStyles.actionBtn, cardStyles.callBtn, pressed && { opacity: 0.8 }]}
-            onPress={handleCall}
-          >
-            <Ionicons name="call" size={16} color={Colors.dark.success} />
-            <Text style={[cardStyles.actionText, { color: Colors.dark.success }]}>Call</Text>
-          </Pressable>
+          {item.phone ? (
+            <Pressable
+              style={({ pressed }) => [cardStyles.actionBtn, cardStyles.callBtn, pressed && { opacity: 0.8 }]}
+              onPress={handleCall}
+            >
+              <Ionicons name="call" size={16} color={Colors.dark.success} />
+              <Text style={[cardStyles.actionText, { color: Colors.dark.success }]}>Call</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              style={({ pressed }) => [cardStyles.actionBtn, cardStyles.callBtn, pressed && { opacity: 0.8 }]}
+              onPress={handleDirections}
+            >
+              <Ionicons name="map-outline" size={16} color={Colors.dark.success} />
+              <Text style={[cardStyles.actionText, { color: Colors.dark.success }]}>View on Map</Text>
+            </Pressable>
+          )}
           <Pressable
             style={({ pressed }) => [cardStyles.actionBtn, cardStyles.directionsBtn, pressed && { opacity: 0.8 }]}
             onPress={handleDirections}
