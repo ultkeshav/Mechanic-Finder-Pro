@@ -171,7 +171,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const lat = parseFloat(latitude as string);
       const lng = parseFloat(longitude as string);
 
-      const mechanics = generateMechanicListings(lat, lng);
+      const mechanics = await fetchNearbyMechanics(lat, lng);
 
       return res.json({ mechanics });
     } catch (error) {
@@ -184,51 +184,79 @@ export async function registerRoutes(app: Express): Promise<Server> {
   return httpServer;
 }
 
-function generateMechanicListings(lat: number, lng: number) {
-  const shopNames = [
-    "AutoFix Pro",
-    "QuickWrench Garage",
-    "PrecisionAuto Care",
-    "TurboTech Motors",
-    "Elite Auto Repair",
-    "FastLane Mechanics",
-    "GearShift Auto",
-    "ProDrive Service",
-    "AllStar Auto Works",
-    "SpeedMaster Garage",
-    "RoadReady Repair",
-    "CityAuto Clinic",
-  ];
+function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
 
-  const specialties = [
-    "General Repair",
-    "Engine Specialist",
-    "Brake & Suspension",
-    "Transmission",
-    "Electrical Systems",
-    "Oil Change & Tune-Up",
-    "Body & Paint",
-    "Tire & Alignment",
-    "AC & Heating",
-    "Diagnostics",
-  ];
+async function fetchNearbyMechanics(lat: number, lng: number) {
+  const apiKey = process.env.GOOGLE_PLACES_API_KEY;
+  if (!apiKey) {
+    console.error("GOOGLE_PLACES_API_KEY not configured");
+    return [];
+  }
 
-  return shopNames.map((name, i) => {
-    const offset = (i + 1) * 0.003;
-    const angle = (i * 30 * Math.PI) / 180;
-    return {
-      id: `mech_${i + 1}`,
-      name,
-      specialty: specialties[i % specialties.length],
-      rating: (3.5 + Math.random() * 1.5).toFixed(1),
-      reviewCount: Math.floor(20 + Math.random() * 200),
-      distance: (0.3 + i * 0.4).toFixed(1),
-      latitude: lat + offset * Math.cos(angle),
-      longitude: lng + offset * Math.sin(angle),
-      address: `${100 + i * 23} Main Street`,
-      phone: `+1 (555) ${String(100 + i * 11).padStart(3, '0')}-${String(1000 + i * 111).padStart(4, '0')}`,
-      isOpen: Math.random() > 0.3,
-      openHours: "8:00 AM - 6:00 PM",
-    };
-  });
+  const radius = 5000;
+  const url = `https://maps.googleapis.com/maps/api/place/nearbysearch/json?location=${lat},${lng}&radius=${radius}&type=car_repair&key=${apiKey}`;
+
+  try {
+    const response = await fetch(url);
+    const data = await response.json() as any;
+
+    if (data.status !== "OK" && data.status !== "ZERO_RESULTS") {
+      console.error("Google Places API error:", data.status, data.error_message);
+      return [];
+    }
+
+    if (!data.results || data.results.length === 0) {
+      return [];
+    }
+
+    const mechanics = data.results.map((place: any) => {
+      const placeLat = place.geometry.location.lat;
+      const placeLng = place.geometry.location.lng;
+      const distance = haversineDistance(lat, lng, placeLat, placeLng);
+
+      return {
+        id: place.place_id,
+        name: place.name,
+        specialty: deriveSpecialty(place.types || []),
+        rating: place.rating ? place.rating.toFixed(1) : "N/A",
+        reviewCount: place.user_ratings_total || 0,
+        distance: distance.toFixed(1),
+        latitude: placeLat,
+        longitude: placeLng,
+        address: place.vicinity || "Address unavailable",
+        phone: "",
+        isOpen: place.opening_hours?.open_now ?? false,
+        openHours: place.opening_hours ? (place.opening_hours.open_now ? "Open now" : "Closed") : "Hours unavailable",
+        placeId: place.place_id,
+        businessStatus: place.business_status || "OPERATIONAL",
+      };
+    });
+
+    return mechanics
+      .filter((m: any) => parseFloat(m.distance) <= 5)
+      .sort((a: any, b: any) => parseFloat(a.distance) - parseFloat(b.distance));
+  } catch (error) {
+    console.error("Failed to fetch from Google Places API:", error);
+    return [];
+  }
+}
+
+function deriveSpecialty(types: string[]): string {
+  if (types.includes("car_repair")) return "Auto Repair";
+  if (types.includes("car_dealer")) return "Car Dealer";
+  if (types.includes("gas_station")) return "Gas Station";
+  if (types.includes("car_wash")) return "Car Wash";
+  return "General Mechanic";
 }
