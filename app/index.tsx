@@ -5,17 +5,19 @@ import { useAuth } from '@/lib/auth-context';
 import Colors from '@/constants/colors';
 
 export default function IndexScreen() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
 
   useEffect(() => {
     if (!isLoading) {
-      if (isAuthenticated) {
-        router.replace('/(main)');
-      } else {
+      if (!isAuthenticated) {
         router.replace('/(auth)/login');
+      } else if (user?.role === 'mechanic') {
+        router.replace('/(mechanic)/dashboard');
+      } else {
+        router.replace('/(customer)/home');
       }
     }
-  }, [isLoading, isAuthenticated]);
+  }, [isLoading, isAuthenticated, user?.role]);
 
   return (
     <View style={styles.container}>

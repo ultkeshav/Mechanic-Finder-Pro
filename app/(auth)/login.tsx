@@ -21,7 +21,7 @@ import { useAuth } from '@/lib/auth-context';
 
 export default function LoginScreen() {
   const insets = useSafeAreaInsets();
-  const { login } = useAuth();
+  const { login: loginAndGetUser } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -38,9 +38,13 @@ export default function LoginScreen() {
     setError('');
     setIsLoading(true);
     try {
-      await login(email.trim(), password);
+      const { user } = await loginAndGetUser(email.trim(), password);
       if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.replace('/(main)');
+      if (user?.role === 'mechanic') {
+        router.replace('/(mechanic)/dashboard');
+      } else {
+        router.replace('/(customer)/home');
+      }
     } catch (e: any) {
       setError(e.message?.includes('401') ? 'Invalid email or password' : 'Something went wrong. Please try again.');
       if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);

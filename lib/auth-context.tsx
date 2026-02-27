@@ -4,13 +4,29 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiRequest } from '@/lib/query-client';
 
-interface UserData {
+export interface MechanicProfile {
+  id: string;
+  shopName: string;
+  specialty: string;
+  phone: string;
+  status: string;
+  rating: string;
+  totalJobs: number;
+  workingHours: string;
+  latitude: string;
+  longitude: string;
+  address: string;
+}
+
+export interface UserData {
   id: string;
   username: string;
   email: string;
   fullName: string;
   phone: string | null;
+  role: 'customer' | 'mechanic';
   createdAt?: string;
+  mechanic?: MechanicProfile | null;
 }
 
 interface AuthContextValue {
@@ -18,8 +34,19 @@ interface AuthContextValue {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
-  register: (data: { email: string; password: string; username: string; fullName: string; phone?: string }) => Promise<void>;
+  login: (email: string, password: string) => Promise<{ user: UserData }>;
+  register: (data: {
+    email: string;
+    password: string;
+    username: string;
+    fullName: string;
+    phone?: string;
+    role: 'customer' | 'mechanic';
+    shopName?: string;
+    specialty?: string;
+    address?: string;
+    workingHours?: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   updateProfile: (data: { fullName?: string; phone?: string; username?: string }) => Promise<void>;
@@ -79,15 +106,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function login(email: string, password: string) {
+  async function login(email: string, password: string): Promise<{ user: UserData }> {
     const res = await apiRequest('POST', '/api/auth/login', { email, password });
     const data = await res.json();
     await storeToken(data.token);
     setToken(data.token);
     setUser(data.user);
+    return { user: data.user };
   }
 
-  async function register(regData: { email: string; password: string; username: string; fullName: string; phone?: string }) {
+  async function register(regData: {
+    email: string;
+    password: string;
+    username: string;
+    fullName: string;
+    phone?: string;
+    role: 'customer' | 'mechanic';
+    shopName?: string;
+    specialty?: string;
+    address?: string;
+    workingHours?: string;
+  }) {
     const res = await apiRequest('POST', '/api/auth/register', regData);
     const data = await res.json();
     await storeToken(data.token);
@@ -108,7 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const profileData = await res.json();
       setUser(profileData);
     } catch {
-      // silent fail
+      // silent
     }
   }
 
@@ -116,26 +155,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!token) return;
     const res = await apiRequest('PUT', '/api/user/profile', data, token);
     const updated = await res.json();
-    setUser(updated);
+    setUser((prev) => ({ ...prev!, ...updated }));
   }
 
-  const value = useMemo(() => ({
-    user,
-    token,
-    isLoading,
-    isAuthenticated: !!user && !!token,
-    login,
-    register,
-    logout,
-    refreshProfile,
-    updateProfile,
-  }), [user, token, isLoading]);
-
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({
+      user,
+      token,
+      isLoading,
+      isAuthenticated: !!user && !!token,
+      login,
+      register,
+      logout,
+      refreshProfile,
+      updateProfile,
+    }),
+    [user, token, isLoading]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
