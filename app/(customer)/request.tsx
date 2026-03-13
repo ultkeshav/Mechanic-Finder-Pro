@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   Platform,
   Linking,
   Alert,
+  ScrollView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -18,12 +19,15 @@ import Colors from '@/constants/colors';
 import { useAuth } from '@/lib/auth-context';
 import { useSocket } from '@/lib/socket-context';
 import { apiRequest } from '@/lib/query-client';
+import TrackingMap from '@/components/TrackingMap';
 
 type RequestStatus = 'pending' | 'accepted' | 'in_progress' | 'completed' | 'cancelled' | null;
 
 interface ActiveRequest {
   id: string;
   status: RequestStatus;
+  vehicleType: string | null;
+  shopName: string | null;
   customerLatitude: string;
   customerLongitude: string;
   mechanicId: string | null;
@@ -52,9 +56,14 @@ export default function RequestScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isCancelling, setIsCancelling] = useState(false);
   const [rating, setRating] = useState(0);
-  const [showRating, setShowRating] = useState(false);
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
+  const [showRating, setShowRating] = useState(false);
   const [mechanicLive, setMechanicLive] = useState<{ lat: number; lng: number } | null>(null);
+  const [eta, setEta] = useState<number | null>(null);
+  const pollRef = useRef<NodeJS.Timeout | null>(null);
+
+  const customerLat = request ? parseFloat(request.customerLatitude) : 0;
+  const customerLng = request ? parseFloat(request.customerLongitude) : 0;
 
   useEffect(() => {
     fetchActiveRequest();
@@ -77,10 +86,12 @@ export default function RequestScreen() {
       if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setRequest((prev) => prev ? { ...prev, status: 'completed' } : null);
       setShowRating(true);
+      stopPolling();
     });
 
     socket.on('request_cancelled_by_customer', () => {
       setRequest((prev) => prev ? { ...prev, status: 'cancelled' } : null);
+      stopPolling();
     });
 
     return () => {
@@ -91,6 +102,46 @@ export default function RequestScreen() {
     };
   }, [socket, user]);
 
+  useEffect(() => {
+    if (request?.status === 'accepted' || request?.status === 'in_progress') {
+      startPolling(request.id);
+    } else {
+      stopPolling();
+    }
+    return () => stopPolling();
+  }, [request?.status, request?.id]);
+
+  function startPolling(requestId: string) {
+    stopPolling();
+    pollRef.current = setInterval(() => pollStatus(requestId), 5000);
+  }
+
+  function stopPolling() {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }
+
+  async function pollStatus(requestId: string) {
+    if (!token) return;
+    try {
+      const res = await apiRequest('GET', `/api/requests/${requestId}/status`, undefined, token);
+      const data = await res.json();
+      if (data.mechanicLocation) {
+        setMechanicLive(data.mechanicLocation);
+      }
+      if (data.estimatedArrivalMinutes) {
+        setEta(data.estimatedArrivalMinutes);
+      }
+      if (data.status === 'completed') {
+        setRequest((prev) => prev ? { ...prev, status: 'completed' } : null);
+        setShowRating(true);
+        stopPolling();
+      }
+    } catch {}
+  }
+
   const fetchActiveRequest = useCallback(async () => {
     if (!token) return;
     try {
@@ -99,6 +150,12 @@ export default function RequestScreen() {
       setRequest(data.request);
       setMechanic(data.mechanic);
       if (data.request?.status === 'completed') setShowRating(true);
+      if (data.request?.mechanicLatitude && data.request?.mechanicLongitude) {
+        setMechanicLive({
+          lat: parseFloat(data.request.mechanicLatitude),
+          lng: parseFloat(data.request.mechanicLongitude),
+        });
+      }
     } catch {}
     finally {
       setIsLoading(false);
@@ -114,6 +171,7 @@ export default function RequestScreen() {
         style: 'destructive',
         onPress: async () => {
           setIsCancelling(true);
+          stopPolling();
           try {
             await apiRequest('DELETE', `/api/requests/${request.id}`, undefined, token);
             socket.emit('cancel_request', { requestId: request.id, customerId: user.id });
@@ -140,12 +198,6 @@ export default function RequestScreen() {
     if (!mechanic?.phone) return;
     if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Linking.openURL(`tel:${mechanic.phone}`);
-  }
-
-  function handleOpenMap() {
-    if (!mechanicLive) return;
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${mechanicLive.lat},${mechanicLive.lng}`;
-    Linking.openURL(url);
   }
 
   if (isLoading) {
@@ -179,21 +231,55 @@ export default function RequestScreen() {
         <Pressable onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={Colors.dark.text} />
         </Pressable>
-        <Text style={styles.headerTitle}>Service Request</Text>
+        <Text style={styles.headerTitle}>
+          {isPending ? 'Finding Mechanic' : isAccepted ? 'On the Way' : 'Completed'}
+        </Text>
         <View style={{ width: 44 }} />
       </View>
 
-      <View style={styles.content}>
+      {isAccepted && customerLat !== 0 && (
+        <Animated.View entering={FadeIn.duration(600)}>
+          <TrackingMap
+            customerLat={customerLat}
+            customerLng={customerLng}
+            mechanicLat={mechanicLive?.lat}
+            mechanicLng={mechanicLive?.lng}
+            mechanicName={mechanic?.shopName}
+            eta={eta}
+          />
+        </Animated.View>
+      )}
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
+        showsVerticalScrollIndicator={false}
+      >
         {isPending && (
           <Animated.View entering={FadeIn.duration(600)} style={styles.pendingSection}>
-            <View style={styles.pulseContainer}>
-              <Animated.View entering={ZoomIn.duration(600)}>
-                <MaterialCommunityIcons name="car-wrench" size={56} color={Colors.dark.accent} />
-              </Animated.View>
-            </View>
+            <Animated.View entering={ZoomIn.duration(600)} style={styles.pulseContainer}>
+              <MaterialCommunityIcons name="car-wrench" size={56} color={Colors.dark.accent} />
+            </Animated.View>
             <Text style={styles.pendingTitle}>Finding your mechanic...</Text>
-            <Text style={styles.pendingSubtitle}>We're notifying nearby mechanics. This may take up to 30 seconds.</Text>
-            <ActivityIndicator color={Colors.dark.accent} size="small" style={{ marginTop: 16 }} />
+            <Text style={styles.pendingSubtitle}>
+              {request.shopName
+                ? `Contacting ${request.shopName}`
+                : 'Notifying nearby mechanics'}
+              {'\n'}This may take up to 30 seconds.
+            </Text>
+            <ActivityIndicator color={Colors.dark.accent} size="small" style={{ marginTop: 8 }} />
+            {request.vehicleType && (
+              <View style={styles.vehicleBadge}>
+                <MaterialCommunityIcons
+                  name={request.vehicleType === 'bike' ? 'motorbike' : 'car'}
+                  size={16}
+                  color={Colors.dark.textSecondary}
+                />
+                <Text style={styles.vehicleBadgeText}>
+                  {request.vehicleType === 'bike' ? 'Bike' : 'Car'} repair
+                </Text>
+              </View>
+            )}
           </Animated.View>
         )}
 
@@ -212,29 +298,37 @@ export default function RequestScreen() {
                 </View>
               </View>
               <View style={styles.acceptedBadge}>
-                <Ionicons name="checkmark-circle" size={20} color={Colors.dark.success} />
+                <Ionicons name="checkmark-circle" size={22} color={Colors.dark.success} />
                 <Text style={styles.acceptedText}>On the way</Text>
               </View>
             </View>
 
-            {mechanicLive && (
-              <View style={styles.locationInfo}>
-                <Ionicons name="location" size={16} color={Colors.dark.accent} />
-                <Text style={styles.locationText}>Mechanic location is being tracked</Text>
+            {(eta || mechanicLive) && (
+              <View style={styles.tripInfo}>
+                {eta !== null && (
+                  <View style={styles.tripRow}>
+                    <Ionicons name="time-outline" size={16} color={Colors.dark.textMuted} />
+                    <Text style={styles.tripText}>ETA: <Text style={styles.tripValue}>{eta} min</Text></Text>
+                  </View>
+                )}
+                {mechanicLive && (
+                  <View style={styles.tripRow}>
+                    <Ionicons name="location-outline" size={16} color={Colors.dark.textMuted} />
+                    <Text style={styles.tripText}>Mechanic location updating</Text>
+                  </View>
+                )}
               </View>
             )}
 
             <View style={styles.mechanicActions}>
-              <Pressable style={({ pressed }) => [styles.actionBtn, styles.callBtn, pressed && { opacity: 0.8 }]} onPress={handleCallMechanic}>
+              <Pressable
+                style={({ pressed }) => [styles.actionBtn, styles.callBtn, pressed && { opacity: 0.8 }]}
+                onPress={handleCallMechanic}
+                disabled={!mechanic.phone}
+              >
                 <Ionicons name="call" size={20} color={Colors.dark.success} />
                 <Text style={[styles.actionBtnText, { color: Colors.dark.success }]}>Call</Text>
               </Pressable>
-              {mechanicLive && (
-                <Pressable style={({ pressed }) => [styles.actionBtn, styles.mapBtn, pressed && { opacity: 0.8 }]} onPress={handleOpenMap}>
-                  <Ionicons name="navigate" size={20} color={Colors.dark.accent} />
-                  <Text style={[styles.actionBtnText, { color: Colors.dark.accent }]}>Track</Text>
-                </Pressable>
-              )}
             </View>
           </Animated.View>
         )}
@@ -245,9 +339,11 @@ export default function RequestScreen() {
               <Ionicons name="checkmark-circle" size={64} color={Colors.dark.success} />
             </View>
             <Text style={styles.completedTitle}>Service Complete!</Text>
-            <Text style={styles.completedSub}>Your vehicle has been serviced by {mechanic?.shopName}.</Text>
+            <Text style={styles.completedSub}>
+              Your {request.vehicleType === 'bike' ? 'bike' : 'vehicle'} has been serviced by {mechanic?.shopName || request.shopName || 'your mechanic'}.
+            </Text>
 
-            {showRating && !ratingSubmitted && (
+            {!ratingSubmitted && (
               <Animated.View entering={FadeInDown.duration(400).delay(300)} style={styles.ratingSection}>
                 <Text style={styles.ratingTitle}>Rate your experience</Text>
                 <View style={styles.starsRow}>
@@ -299,7 +395,9 @@ export default function RequestScreen() {
             onPress={handleCancel}
             disabled={isCancelling}
           >
-            {isCancelling ? <ActivityIndicator color={Colors.dark.error} size="small" /> : (
+            {isCancelling ? (
+              <ActivityIndicator color={Colors.dark.error} size="small" />
+            ) : (
               <>
                 <Ionicons name="close-circle-outline" size={18} color={Colors.dark.error} />
                 <Text style={styles.cancelBtnText}>Cancel Request</Text>
@@ -307,7 +405,7 @@ export default function RequestScreen() {
             )}
           </Pressable>
         )}
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -315,14 +413,33 @@ export default function RequestScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.dark.background },
   centered: { justifyContent: 'center', alignItems: 'center', gap: 16 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12 },
+  header: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: 16, paddingVertical: 12,
+  },
   backBtn: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center' },
   headerTitle: { fontSize: 18, fontFamily: 'Inter_600SemiBold', color: Colors.dark.text },
-  content: { flex: 1, paddingHorizontal: 20, paddingTop: 16, gap: 20 },
+  mapContainer: { height: 260, borderRadius: 0, overflow: 'hidden', position: 'relative' },
+  map: { flex: 1 },
+  etaOverlay: {
+    position: 'absolute', top: 12, left: 12,
+    backgroundColor: Colors.dark.surface, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8,
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    borderWidth: 1, borderColor: Colors.dark.border,
+  },
+  etaText: { fontSize: 14, fontFamily: 'Inter_700Bold', color: Colors.dark.text },
+  scroll: { flex: 1 },
+  scrollContent: { paddingHorizontal: 20, paddingTop: 16, gap: 20 },
   pendingSection: { alignItems: 'center', paddingVertical: 32, gap: 12 },
   pulseContainer: { width: 100, height: 100, borderRadius: 50, backgroundColor: 'rgba(245,158,11,0.12)', justifyContent: 'center', alignItems: 'center' },
   pendingTitle: { fontSize: 22, fontFamily: 'Inter_700Bold', color: Colors.dark.text },
   pendingSubtitle: { fontSize: 14, fontFamily: 'Inter_400Regular', color: Colors.dark.textSecondary, textAlign: 'center', lineHeight: 22 },
+  vehicleBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: Colors.dark.surface, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 7,
+    marginTop: 4, borderWidth: 1, borderColor: Colors.dark.border,
+  },
+  vehicleBadgeText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: Colors.dark.textSecondary },
   mechanicCard: { backgroundColor: Colors.dark.surface, borderRadius: 20, padding: 20, borderWidth: 1, borderColor: Colors.dark.border },
   mechanicCardHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
   mechanicIcon: { width: 60, height: 60, borderRadius: 16, backgroundColor: 'rgba(245,158,11,0.1)', justifyContent: 'center', alignItems: 'center' },
@@ -333,12 +450,13 @@ const styles = StyleSheet.create({
   ratingText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: Colors.dark.accent },
   acceptedBadge: { alignItems: 'center', gap: 4 },
   acceptedText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: Colors.dark.success },
-  locationInfo: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderTopColor: Colors.dark.border },
-  locationText: { fontSize: 13, fontFamily: 'Inter_400Regular', color: Colors.dark.textSecondary },
+  tripInfo: { marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderTopColor: Colors.dark.border, gap: 8 },
+  tripRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  tripText: { fontSize: 14, fontFamily: 'Inter_400Regular', color: Colors.dark.textSecondary },
+  tripValue: { fontFamily: 'Inter_700Bold', color: Colors.dark.text },
   mechanicActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
   actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 12, borderRadius: 12 },
   callBtn: { backgroundColor: 'rgba(34,197,94,0.1)', borderWidth: 1, borderColor: 'rgba(34,197,94,0.2)' },
-  mapBtn: { backgroundColor: 'rgba(245,158,11,0.1)', borderWidth: 1, borderColor: 'rgba(245,158,11,0.2)' },
   actionBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold' },
   completedSection: { alignItems: 'center', gap: 12, paddingVertical: 24 },
   completedIcon: { width: 100, height: 100, borderRadius: 50, backgroundColor: 'rgba(34,197,94,0.1)', justifyContent: 'center', alignItems: 'center' },

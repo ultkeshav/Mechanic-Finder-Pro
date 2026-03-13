@@ -145,6 +145,9 @@ export async function createServiceRequest(data: {
   customerLatitude: number;
   customerLongitude: number;
   description?: string;
+  vehicleType?: string;
+  shopPlaceId?: string | null;
+  shopName?: string | null;
 }): Promise<ServiceRequest> {
   const result = await db
     .insert(serviceRequests)
@@ -153,8 +156,11 @@ export async function createServiceRequest(data: {
       customerLatitude: String(data.customerLatitude),
       customerLongitude: String(data.customerLongitude),
       description: data.description ?? null,
+      vehicleType: data.vehicleType ?? "car",
+      shopPlaceId: data.shopPlaceId ?? null,
+      shopName: data.shopName ?? null,
       status: "pending",
-    })
+    } as any)
     .returning();
   return result[0];
 }

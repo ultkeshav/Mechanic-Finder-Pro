@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,6 @@ import {
   FlatList,
   ActivityIndicator,
   Platform,
-  Linking,
   RefreshControl,
   Alert,
 } from 'react-native';
@@ -20,11 +19,12 @@ import Animated, { FadeInDown, FadeIn } from 'react-native-reanimated';
 import Colors from '@/constants/colors';
 import { useAuth } from '@/lib/auth-context';
 import { useSocket } from '@/lib/socket-context';
-import { apiRequest } from '@/lib/query-client';
+import { apiRequest, getApiUrl } from '@/lib/query-client';
 import { router } from 'expo-router';
 
-interface MechanicItem {
+export interface MechanicItem {
   id: string;
+  placeId: string | null;
   shopName: string;
   specialty: string;
   rating: string;
@@ -36,6 +36,8 @@ interface MechanicItem {
   phone: string;
   status: string;
   workingHours: string;
+  photoReference: string | null;
+  source?: string;
 }
 
 export default function CustomerHomeScreen() {
@@ -49,7 +51,6 @@ export default function CustomerHomeScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [locationStatus, setLocationStatus] = useState<'loading' | 'granted' | 'denied' | 'requesting'>('loading');
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [isRequesting, setIsRequesting] = useState(false);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
 
   const webTopInset = Platform.OS === 'web' ? 67 : 0;
@@ -62,28 +63,24 @@ export default function CustomerHomeScreen() {
   useEffect(() => {
     if (!socket) return;
 
-    socket.on('request_accepted', ({ requestId, mechanicId, mechanicName, mechanicPhone, mechanicRating, mechanicLat, mechanicLng }: any) => {
-      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setIsRequesting(false);
-      router.push('/(customer)/request');
-    });
-
     socket.on('no_mechanics_available', () => {
-      setIsRequesting(false);
       setActiveRequestId(null);
       Alert.alert('No Mechanics Available', 'No mechanics are available near you right now. Try again later.');
     });
 
     socket.on('request_timeout', () => {
-      setIsRequesting(false);
       setActiveRequestId(null);
       Alert.alert('Request Timed Out', 'No mechanic accepted your request. Please try again.');
     });
 
+    socket.on('request_accepted', () => {
+      router.push('/(customer)/request');
+    });
+
     return () => {
-      socket.off('request_accepted');
       socket.off('no_mechanics_available');
       socket.off('request_timeout');
+      socket.off('request_accepted');
     };
   }, [socket]);
 
@@ -153,35 +150,29 @@ export default function CustomerHomeScreen() {
     await fetchMechanics(userLocation.lat, userLocation.lng);
   }, [userLocation, token]);
 
-  async function handleRequestMechanic() {
-    if (!userLocation || !token || !socket || !user) return;
-    if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-
-    setIsRequesting(true);
-    try {
-      const res = await apiRequest('POST', '/api/requests', {
-        latitude: userLocation.lat,
-        longitude: userLocation.lng,
-        description: 'Roadside assistance needed',
-      }, token);
-      const request = await res.json();
-      setActiveRequestId(request.id);
-
-      socket.emit('request_mechanic', {
-        requestId: request.id,
-        customerId: user.id,
-        customerLat: userLocation.lat,
-        customerLng: userLocation.lng,
-      });
-    } catch (e: any) {
-      if (e.message?.includes('409')) {
-        setActiveRequestId(activeRequestId);
-        router.push('/(customer)/request');
-      } else {
-        setIsRequesting(false);
-        Alert.alert('Error', 'Could not send request. Please try again.');
-      }
-    }
+  function handleOpenShop(item: MechanicItem) {
+    if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push({
+      pathname: '/(customer)/shop/[id]',
+      params: {
+        id: item.id,
+        placeId: item.placeId || '',
+        name: item.shopName,
+        rating: item.rating,
+        address: item.address,
+        distance: item.distance,
+        phone: item.phone || '',
+        lat: String(item.latitude),
+        lng: String(item.longitude),
+        status: item.status,
+        specialty: item.specialty,
+        workingHours: item.workingHours,
+        photoRef: item.photoReference || '',
+        source: item.source || 'seeded',
+        userLat: String(userLocation?.lat || 0),
+        userLng: String(userLocation?.lng || 0),
+      },
+    });
   }
 
   function renderHeader() {
@@ -190,7 +181,7 @@ export default function CustomerHomeScreen() {
         <Animated.View entering={FadeIn.duration(600)}>
           <Text style={styles.greeting}>Mechanic Finder</Text>
           <Text style={styles.subGreeting}>
-            {locationStatus === 'granted' ? 'Available mechanics near you' : 'Enable location to find help'}
+            {locationStatus === 'granted' ? 'Tap a shop to get started' : 'Enable location to find help'}
           </Text>
         </Animated.View>
 
@@ -222,28 +213,6 @@ export default function CustomerHomeScreen() {
           </View>
         </Animated.View>
 
-        {locationStatus === 'granted' && !activeRequestId && (
-          <Animated.View entering={FadeInDown.duration(400).delay(300)}>
-            <Pressable
-              style={({ pressed }) => [styles.requestBtn, pressed && { opacity: 0.9 }, isRequesting && styles.requestBtnDisabled]}
-              onPress={handleRequestMechanic}
-              disabled={isRequesting || !userLocation}
-            >
-              {isRequesting ? (
-                <View style={styles.requestBtnInner}>
-                  <ActivityIndicator color="#000" size="small" />
-                  <Text style={styles.requestBtnText}>Finding mechanic...</Text>
-                </View>
-              ) : (
-                <View style={styles.requestBtnInner}>
-                  <MaterialCommunityIcons name="car-wrench" size={20} color="#000" />
-                  <Text style={styles.requestBtnText}>Request a Mechanic</Text>
-                </View>
-              )}
-            </Pressable>
-          </Animated.View>
-        )}
-
         {locationStatus === 'denied' && (
           <Animated.View entering={FadeInDown.duration(400).delay(300)} style={styles.permissionCard}>
             <Ionicons name="location-outline" size={28} color={Colors.dark.accent} />
@@ -258,7 +227,7 @@ export default function CustomerHomeScreen() {
         {locationStatus === 'granted' && mechanics.length > 0 && (
           <Animated.View entering={FadeIn.duration(400).delay(300)} style={styles.resultCount}>
             <Text style={styles.resultText}>
-              {filteredMechanics.length} mechanic{filteredMechanics.length !== 1 ? 's' : ''} nearby
+              {filteredMechanics.length} shop{filteredMechanics.length !== 1 ? 's' : ''} nearby
             </Text>
           </Animated.View>
         )}
@@ -271,7 +240,7 @@ export default function CustomerHomeScreen() {
       return (
         <View style={styles.emptyContainer}>
           <ActivityIndicator size="large" color={Colors.dark.accent} />
-          <Text style={styles.emptyText}>Finding mechanics near you...</Text>
+          <Text style={styles.emptyText}>Finding mechanic shops near you...</Text>
         </View>
       );
     }
@@ -289,8 +258,8 @@ export default function CustomerHomeScreen() {
       return (
         <View style={styles.emptyContainer}>
           <MaterialCommunityIcons name="car-wrench" size={48} color={Colors.dark.textMuted} />
-          <Text style={styles.emptyTitle}>No Mechanics Found</Text>
-          <Text style={styles.emptyText}>Pull down to refresh</Text>
+          <Text style={styles.emptyTitle}>No Shops Found</Text>
+          <Text style={styles.emptyText}>No mechanic shops within 5 km</Text>
         </View>
       );
     }
@@ -302,7 +271,9 @@ export default function CustomerHomeScreen() {
       <FlatList
         data={filteredMechanics}
         keyExtractor={(item) => item.id}
-        renderItem={({ item, index }) => <MechanicCard item={item} index={index} />}
+        renderItem={({ item, index }) => (
+          <MechanicCard item={item} index={index} onPress={() => handleOpenShop(item)} />
+        )}
         ListHeaderComponent={renderHeader}
         ListEmptyComponent={renderEmpty}
         contentContainerStyle={[styles.listContent, { paddingBottom: 120 }]}
@@ -320,24 +291,19 @@ export default function CustomerHomeScreen() {
   );
 }
 
-function MechanicCard({ item, index }: { item: MechanicItem; index: number }) {
-  const isOpen = item.status === 'available' || item.status === 'busy';
-
-  function handleCall() {
-    if (!item.phone) return;
-    if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Linking.openURL(`tel:${item.phone}`);
-  }
-
-  function handleDirections() {
-    if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${item.latitude},${item.longitude}`;
-    Linking.openURL(url);
-  }
+function MechanicCard({ item, index, onPress }: { item: MechanicItem; index: number; onPress: () => void }) {
+  const apiBase = getApiUrl().replace(/\/$/, '');
+  const photoUri = item.photoReference
+    ? `${apiBase}/api/mechanics/photo?ref=${encodeURIComponent(item.photoReference)}&maxwidth=80`
+    : null;
 
   return (
     <Animated.View entering={FadeInDown.duration(400).delay(index * 60)}>
-      <View style={cardStyles.card}>
+      <Pressable
+        style={({ pressed }) => [cardStyles.card, pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] }]}
+        onPress={onPress}
+        testID={`mechanic-card-${item.id}`}
+      >
         <View style={cardStyles.cardHeader}>
           <View style={cardStyles.iconBadge}>
             <MaterialCommunityIcons name="car-wrench" size={22} color={Colors.dark.accent} />
@@ -347,8 +313,8 @@ function MechanicCard({ item, index }: { item: MechanicItem; index: number }) {
             <Text style={cardStyles.specialty}>{item.specialty}</Text>
           </View>
           <View style={[cardStyles.statusBadge, item.status === 'available' ? cardStyles.openBadge : cardStyles.closedBadge]}>
-            <View style={[cardStyles.statusDot, { backgroundColor: item.status === 'available' ? Colors.dark.success : item.status === 'busy' ? Colors.dark.accent : Colors.dark.error }]} />
-            <Text style={[cardStyles.statusText, { color: item.status === 'available' ? Colors.dark.success : item.status === 'busy' ? Colors.dark.accent : Colors.dark.error }]}>
+            <View style={[cardStyles.statusDot, { backgroundColor: item.status === 'available' ? Colors.dark.success : item.status === 'busy' ? Colors.dark.accent : Colors.dark.textMuted }]} />
+            <Text style={[cardStyles.statusText, { color: item.status === 'available' ? Colors.dark.success : item.status === 'busy' ? Colors.dark.accent : Colors.dark.textMuted }]}>
               {item.status === 'available' ? 'Open' : item.status === 'busy' ? 'Busy' : 'Closed'}
             </Text>
           </View>
@@ -357,7 +323,7 @@ function MechanicCard({ item, index }: { item: MechanicItem; index: number }) {
         <View style={cardStyles.details}>
           <View style={cardStyles.detailRow}>
             <Ionicons name="star" size={14} color={Colors.dark.accentLight} />
-            <Text style={cardStyles.detailText}>{item.rating} ({item.totalJobs} jobs)</Text>
+            <Text style={cardStyles.detailText}>{item.rating}</Text>
           </View>
           <View style={cardStyles.detailRow}>
             <Ionicons name="location-outline" size={14} color={Colors.dark.textMuted} />
@@ -369,28 +335,17 @@ function MechanicCard({ item, index }: { item: MechanicItem; index: number }) {
           </View>
         </View>
 
-        <View style={cardStyles.addressRow}>
-          <Ionicons name="navigate-outline" size={14} color={Colors.dark.textMuted} />
-          <Text style={cardStyles.addressText} numberOfLines={1}>{item.address}</Text>
+        <View style={cardStyles.footer}>
+          <View style={cardStyles.addressRow}>
+            <Ionicons name="navigate-outline" size={13} color={Colors.dark.textMuted} />
+            <Text style={cardStyles.addressText} numberOfLines={1}>{item.address}</Text>
+          </View>
+          <View style={cardStyles.viewDetail}>
+            <Text style={cardStyles.viewDetailText}>View</Text>
+            <Ionicons name="chevron-forward" size={14} color={Colors.dark.accent} />
+          </View>
         </View>
-
-        <View style={cardStyles.actions}>
-          <Pressable
-            style={({ pressed }) => [cardStyles.actionBtn, cardStyles.callBtn, pressed && { opacity: 0.8 }]}
-            onPress={handleCall}
-          >
-            <Ionicons name="call" size={16} color={Colors.dark.success} />
-            <Text style={[cardStyles.actionText, { color: Colors.dark.success }]}>Call</Text>
-          </Pressable>
-          <Pressable
-            style={({ pressed }) => [cardStyles.actionBtn, cardStyles.directionsBtn, pressed && { opacity: 0.8 }]}
-            onPress={handleDirections}
-          >
-            <Ionicons name="navigate" size={16} color={Colors.dark.accent} />
-            <Text style={[cardStyles.actionText, { color: Colors.dark.accent }]}>Directions</Text>
-          </Pressable>
-        </View>
-      </View>
+      </Pressable>
     </Animated.View>
   );
 }
@@ -416,13 +371,6 @@ const styles = StyleSheet.create({
   searchIcon: { marginLeft: 14 },
   searchInput: { flex: 1, height: 50, paddingHorizontal: 12, fontSize: 15, fontFamily: 'Inter_400Regular', color: Colors.dark.text },
   clearBtn: { padding: 12 },
-  requestBtn: {
-    backgroundColor: Colors.dark.accent, borderRadius: 16, paddingVertical: 16,
-    alignItems: 'center', marginTop: 12, marginBottom: 4,
-  },
-  requestBtnDisabled: { opacity: 0.7 },
-  requestBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  requestBtnText: { fontSize: 16, fontFamily: 'Inter_700Bold', color: '#000' },
   permissionCard: {
     backgroundColor: Colors.dark.surface, borderRadius: 16, padding: 24,
     alignItems: 'center', gap: 10, marginTop: 16, borderWidth: 1, borderColor: Colors.dark.border,
@@ -453,11 +401,9 @@ const cardStyles = StyleSheet.create({
   details: { flexDirection: 'row', marginTop: 14, gap: 16 },
   detailRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   detailText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: Colors.dark.textSecondary },
-  addressRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: Colors.dark.border },
+  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: Colors.dark.border },
+  addressRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   addressText: { fontSize: 13, fontFamily: 'Inter_400Regular', color: Colors.dark.textSecondary, flex: 1 },
-  actions: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 11, borderRadius: 12 },
-  callBtn: { backgroundColor: 'rgba(34, 197, 94, 0.1)', borderWidth: 1, borderColor: 'rgba(34, 197, 94, 0.2)' },
-  directionsBtn: { backgroundColor: 'rgba(245, 158, 11, 0.1)', borderWidth: 1, borderColor: 'rgba(245, 158, 11, 0.2)' },
-  actionText: { fontSize: 13, fontFamily: 'Inter_600SemiBold' },
+  viewDetail: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  viewDetailText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: Colors.dark.accent },
 });

@@ -1,10 +1,22 @@
 import type { Request, Response } from "express";
 import * as storage from "../storage";
 
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 export async function createRequest(req: Request, res: Response) {
   try {
     const userId = (req as any).userId;
-    const { latitude, longitude, description } = req.body;
+    const { latitude, longitude, description, vehicleType, shopPlaceId, shopName } = req.body;
 
     if (!latitude || !longitude) {
       return res.status(400).json({ message: "Location required" });
@@ -23,6 +35,9 @@ export async function createRequest(req: Request, res: Response) {
       customerLatitude: parseFloat(latitude),
       customerLongitude: parseFloat(longitude),
       description,
+      vehicleType: vehicleType || "car",
+      shopPlaceId: shopPlaceId || null,
+      shopName: shopName || null,
     });
 
     return res.status(201).json(request);
@@ -58,6 +73,72 @@ export async function getActiveRequest(req: Request, res: Response) {
     return res.json({ request, mechanic: mechanicData });
   } catch (error) {
     console.error("Get active request error:", error);
+    return res.status(500).json({ message: "Internal server error" });
+  }
+}
+
+export async function getRequestStatus(req: Request, res: Response) {
+  try {
+    const { requestId } = req.params;
+    const request = await storage.getServiceRequest(requestId);
+
+    if (!request) {
+      return res.status(404).json({ message: "Request not found" });
+    }
+
+    let mechanicLocation: { lat: number; lng: number } | null = null;
+    let estimatedArrivalMinutes: number | null = null;
+    let distanceKm: number | null = null;
+    let mechanicInfo = null;
+
+    if (request.mechanicLatitude && request.mechanicLongitude) {
+      mechanicLocation = {
+        lat: parseFloat(String(request.mechanicLatitude)),
+        lng: parseFloat(String(request.mechanicLongitude)),
+      };
+
+      const customerLat = parseFloat(String(request.customerLatitude));
+      const customerLng = parseFloat(String(request.customerLongitude));
+      distanceKm = haversineKm(
+        mechanicLocation.lat,
+        mechanicLocation.lng,
+        customerLat,
+        customerLng
+      );
+      estimatedArrivalMinutes = Math.max(1, Math.round((distanceKm / 30) * 60));
+    }
+
+    if (request.mechanicId) {
+      const mechanic = await storage.getMechanicById(request.mechanicId);
+      if (mechanic) {
+        mechanicInfo = {
+          id: mechanic.id,
+          shopName: mechanic.shopName,
+          phone: mechanic.phone,
+          rating: mechanic.rating,
+          specialty: mechanic.specialty,
+          latitude: parseFloat(String(mechanic.latitude)),
+          longitude: parseFloat(String(mechanic.longitude)),
+        };
+      }
+    }
+
+    return res.json({
+      requestId: request.id,
+      status: request.status,
+      vehicleType: request.vehicleType,
+      shopName: request.shopName,
+      customerLocation: {
+        lat: parseFloat(String(request.customerLatitude)),
+        lng: parseFloat(String(request.customerLongitude)),
+      },
+      mechanicLocation,
+      estimatedArrivalMinutes,
+      distanceKm: distanceKm ? parseFloat(distanceKm.toFixed(2)) : null,
+      mechanic: mechanicInfo,
+    });
+  } catch (error) {
+    console.error("Get request status error:", error);
     return res.status(500).json({ message: "Internal server error" });
   }
 }

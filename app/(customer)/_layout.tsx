@@ -77,6 +77,8 @@ function ClassicTabLayout() {
           tabBarIcon: ({ color, size }) => <Ionicons name="person" size={size} color={color} />,
         }}
       />
+      <Tabs.Screen name="request" options={{ href: null }} />
+      <Tabs.Screen name="shop/[id]" options={{ href: null }} />
     </Tabs>
   );
 }
